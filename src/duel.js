@@ -1,0 +1,118 @@
+import createCore,{OcgDuelMode as M,OcgProcessResult as R,OcgLocation as L,OcgPosition as P} from "ocgcore-wasm";
+import defaults from "./decks.json";
+import {setup,img} from "./setup.js";
+const S={};
+import wasm from "../node_modules/ocgcore-wasm/lib/ocgcore.sync.wasm";
+const $=id=>document.getElementById(id),el=(c,t="")=>{const e=document.createElement("div");e.className=c;e.textContent=t;return e};
+const C={};
+const data=c=>{const x=C[c];return{code:c,alias:x.al,setcodes:x.sc,type:x.ty,level:x.lv,attribute:x.at,race:BigInt(x.r),attack:x.a,defense:x.d,lscale:x.ls,rscale:x.rs,link_marker:x.lm}};
+let core,d,idle=null,place=null,battle=null,last=null,note="",held=false,timer;
+function card(q,hide,l){const c=el("card");if(hide||!q.code){c.classList.add("back");return c}const x=C[q.code];c.classList.add(x.ty&2?"s":x.ty&4?"t":x.ty&0x4000000?"li":x.ty&0x800000?"xy":x.ty&0x2000?"sy":x.ty&0x40?"fu":x.ty&0x80?"ri":x.ty&0x10?"no":"ef");if(x.ty&0x1000000)c.classList.add("pe");if(l===4&&q.position&12)c.classList.add("def");
+const set=(l===4||l===8)&&q.position&10;if(set)c.classList.add("set");
+const mats=q.overlay_cards||[],cnt=Object.keys(q.counters||{}).reduce((a,b)=>a+Number(b),0);
+if(set)c.append(el("tag","Gesetzt"));if(mats.length){c.append(el("badge","X"+mats.length));c.dataset.mats=mats.map(m=>C[m]?.n??"Karte").join(", ")}if(cnt){c.append(el("badge cnt","●"+cnt));c.dataset.cnt=cnt}c.append(el("",x.n));if(x.ty&1){const b=document.createElement("b");b.textContent=(v=>x.ty&0x4000000?v(q.attack??x.a)+" L":v(q.attack??x.a)+"/"+v(q.defense??x.d))(n=>n<0?"?":n);c.append(b)}c.dataset.code=q.code;img(c,q.code);return c}
+const zones={};
+function build(){const rows=[["o:Deck","o8.4","o8.3","o8.2","o8.1","o8.0","o:Extra"],["o:GY","o4.4","o4.3","o4.2","o4.1","o4.0","o8.5"],["o:Verb","","o4.6","","o4.5","","m:Verb"],["m8.5","m4.0","m4.1","m4.2","m4.3","m4.4","m:GY"],["m:Extra","m8.0","m8.1","m8.2","m8.3","m8.4","m:Deck"]];
+for(const r of rows){const row=el("row");for(const id of r){const z=el(id?"zone":"gap",id.includes(":")?id.slice(2):"");if(id){z.dataset.id=id;zones[id]=z}row.append(z)}$("field").append(row)}}
+const loc=(p,l)=>core.duelQueryLocation(d,{flags:0x30303,controller:p,location:l});
+const Z=(p,l,s)=>l===4&&s>4?zones["o4."+(p?(s===5?5:6):(s===5?6:5))]:zones[(p?"o":"m")+l+"."+s];
+const PILES=[[16,"GY"],[64,"Extra"],[32,"Verb."]];
+function oppHand(){$("opp").replaceChildren(...loc(1-act,2).map(q=>{const z=el("zone");z.append(card(q,!ctl));return z}))}
+function render(){const f=core.duelQueryField(d);
+for(const id in zones)if(id.includes("."))zones[id].replaceChildren();
+for(const p of [0,1]){const k=p?"o":"m";for(const l of [4,8])loc(p,l).forEach((q,i)=>{if(q?.code)Z(p,l,i)?.append(card(q,p&&!ctl&&q.position&10,l))});
+const pl=f.players[p];zones[k+":Deck"].textContent="Deck "+pl.deck_size;zones[k+":GY"].textContent="GY "+pl.grave_size;zones[k+":Verb"].textContent="Verb. "+pl.banish_size;zones[k+":Extra"].textContent="Extra "+pl.extra_size;$(k+"lp").textContent=Math.max(0,pl.lp|0)}
+$("hand").replaceChildren(...loc(act,2).map((q,i)=>{const z=el("zone");const c=card(q);c.dataset.i=i;z.append(c);return z}));
+oppHand()}
+const send=r=>{core.duelSetResponse(d,r);run()};
+const btn=(t,f)=>{const e=document.createElement("button");e.textContent=t;e.onclick=ev=>{ev.stopPropagation();f()};return e};
+const ask=(t,list)=>{$("info").textContent=t;$("menu").replaceChildren(...list)};
+const clear=()=>{$("menu").replaceChildren();document.querySelectorAll(".pick,.sel").forEach(n=>{n.classList.remove("pick","sel");n.onclick=null})};
+const answer=r=>{clear();idle=battle=place=null;send(r)};
+const name=c=>C[c.code]?.n??"Karte";
+const str=(v,code)=>{const n=BigInt(v),c=Number(n>>20n);return C[c]?.s[Number(n&0xfffffn)]||(C[code]?.n??"Effekt")};
+const at=c=>c.location===2&&c.controller===act?document.querySelector('#hand .card[data-i="'+c.sequence+'"]'):c.location===4||c.location===8?Z(c.controller,c.location,c.sequence)?.querySelector(".card"):null;
+const label=c=>name(c)+(c.location===16?" (Friedhof)":c.location===1?" (Deck)":c.location===64?" (Extra)":c.location===32?" (Verbannt)":"")+(c.controller?" (Gegner)":"");
+function choose(title,cards,ok_,done,cancel,m_max){const sel=new Set(),list=[];const ok=btn("Bestätigen",()=>done([...sel]));ok.classList.add("okbtn");ok.disabled=!ok_([]);
+cards.forEach((c,i)=>{const t=at(c),e=t||btn(label(c),()=>{});e.classList.add("pick");e.onclick=ev=>{ev.stopPropagation();if(held){held=false;return}if(m_max===1&&!sel.has(i)){sel.clear();document.querySelectorAll(".pick.sel").forEach(n=>n.classList.remove("sel"))}sel.has(i)?sel.delete(i):sel.add(i);e.classList.toggle("sel");ok.disabled=!ok_([...sel])};if(!t)list.push(e)});
+if(cancel)list.push(btn("Abbrechen",cancel));ask(title,[...list,ok])}
+function actions(){const m=idle||battle;if(!m)return[];const out=[];const add=(arr,t,r)=>(arr||[]).forEach((c,i)=>out.push({c,t,r:r(i)}));
+if(idle){for(const [k,a,t] of [["summons",0,"Beschwören"],["special_summons",1,"Spezialbeschwören"],["pos_changes",2,"Position ändern"],["monster_sets",3,"Verdeckt setzen"],["spell_sets",4,"Setzen"],["activates",5,"Aktivieren"]])add(m[k],t,i=>({type:1,action:a,index:i}))}
+else{add(m.attacks,"Angreifen",i=>({type:0,action:1,index:i}));add(m.chains,"Aktivieren",i=>({type:0,action:0,index:i}))}return out}
+function menu(l,seq,p){const a=actions().filter(x=>x.c.location===l&&x.c.sequence===seq&&x.c.controller===p);$("menu").replaceChildren(...a.map(x=>btn(x.t,()=>answer(x.r))));if(!a.length)$("menu").textContent="Mit dieser Karte geht gerade nichts"}
+function mark(){for(const x of actions()){const e=at(x.c);if(e&&x.c.controller===act)e.classList.add("pick")}
+for(const [l,n] of PILES)zones[(act?"o:":"m:")+(l===64?"Extra":l===32?"Verb":"GY")].classList.toggle("pick",actions().some(x=>x.c.location===l))}
+function pile(p,ls){const out=[];for(const [l,n] of PILES)if(ls.includes(l))loc(p,l).forEach((q,i)=>{if(!q?.code||(p!==act&&l===64))return;out.push(btn(C[q.code].n+" ("+n+")",()=>{const a=p!==act?[]:actions().filter(x=>x.c.controller===p&&x.c.location===l&&x.c.sequence===i);ask(C[q.code].n,[...a.map(x=>btn(x.t,()=>answer(x.r))),btn("Kartentext",()=>show(q.code))])}))});ask(out.length?"Karten ansehen":"Leer",[...out,btn("Schließen",()=>$("menu").replaceChildren())])}
+function show(code,ds={}){const x=C[code],k=el("info");k.textContent=x.n+"\n"+(x.ty&1?"ATK "+x.a+(x.lm?"":" / DEF "+x.d+" / Stufe "+x.lv):"")+(ds.mats?"\n\nXyz-Material: "+ds.mats:"")+(ds.cnt?"\n\nZählmarken: "+ds.cnt:"")+"\n\n"+x.x;const pic=el("pic");img(pic,code);k.prepend(pic);$("zoom").firstChild.replaceChildren(k);$("zoom").style.display="flex"}
+let turn=0;
+function phase(p){const i=p===1?0:p===2?1:p===4?2:p<256?3:p===256?4:5;$("phases").replaceChildren(el("who",turn?"Gegner":"Du"),...["DP","SP","M1","BP","M2","EP"].map((n,j)=>el(j===i?"on":"",n)))}
+let ctl=false,act=0,wait=false;
+const LOG=[],chain=[];
+const who=p=>p?"Gegner":"Du",LN={1:"Deck",2:"Hand",4:"Monsterzone",8:"Z/F-Zone",16:"Friedhof",32:"Verbannung",64:"Extra Deck",128:"Xyz-Material"};
+const nm=(code,p,pos,l)=>p===1&&!ctl&&(l===1||l===2||(pos&10&&l!==16))?"verdeckte Karte":C[code]?.n??"Karte";
+const cardAt=c=>{if(!c)return"";const q=loc(c.controller,c.location)[c.sequence];return nm(q?.code,c.controller,c.position,c.location)};
+const why=r=>{const a=[];if(r&1)a.push(r&32?"durch Kampf zerstört":r&64?"durch Effekt zerstört":"zerstört");if(r&2)a.push("als Tribut");if(r&8)a.push("als Material");if(r&128)a.push("als Kosten");if(r&16384)a.push("abgeworfen");return a.length?" ("+a.join(", ")+")":""};
+function logm(m){const t=m.type;let s="";
+if(t===40)s="--- Zug: "+who(m.player)+" ---";
+else if(t===41){const p=m.phase,n=p===1?"Draw Phase":p===2?"Standby Phase":p===4?"Main Phase 1":p<256?"Battle Phase":p===256?"Main Phase 2":"End Phase";s="· "+n;if(LOG.at(-1)===s)return}
+else if(t===50){const a=m.from,b=m.to,hid=b.controller===1&&!ctl&&(b.location===1||b.location===2||(b.location&12&&b.position&10));s=who(b.controller)+": "+(hid?"verdeckte Karte":C[m.card]?.n??"Karte")+", "+(LN[a.location]||"neu")+" → "+(LN[b.location]||"weg")+(b.location===16||b.location===32?why(m.reason):"")}
+else if(t===70){chain[m.chain_size]=C[m.code]?.n??"Karte";s=who(m.controller)+" aktiviert "+chain[m.chain_size]+" (Kette "+m.chain_size+")"}
+else if(t===75||t===76)s=(chain[m.chain_size]||"Effekt")+" wird annulliert";
+else if(t===83)s="Ziel: "+m.cards.map(cardAt).join(", ");
+else if(t===110)s="Angriff: "+cardAt(m.card)+" → "+(m.target?.location?cardAt(m.target):"direkt");
+else if(t===91||t===92||t===100)s=who(m.player)+": "+(t===92?"+":"-")+m.amount+" LP"+(t===100?" (Kosten)":"");
+else if(t===90)s=who(m.player)+" zieht "+m.drawn.length;
+if(s){LOG.push(s);if(LOG.length>200)LOG.shift()}}
+function openLog(){const b=$("log");b.replaceChildren(btn("Schließen",()=>b.style.display="none"),btn("Neues Duell",()=>location.reload()),...[...LOG].reverse().map(s=>el("",s)));b.style.display="block";b.scrollTop=0}
+function handle(m){logm(m);const me=m.player===0||ctl,t=m.type;if(me&&(t>=10&&t<=26||t>=140&&t<=143))act=m.player;
+if(t===5){render();idle=battle=null;ask(m.player===0?"Du gewinnst!":"Du verlierst",[btn("Neues Duell",()=>location.reload())]);return 1}
+if(t===1){if(last){$("info").textContent="Ungültig, bitte neu wählen";return handle(last)}return}
+if(t===40){turn=m.player;return}if(t===41){phase(m.phase);if(turn&&!ctl)wait=true;return}if(t===70){note=name(m)+" aktiviert";return}
+if(t<10||t>26&&t!==142&&t!==143&&t!==140&&t!==141)return;
+last=m;const say=x=>{render();document.body.classList.toggle("foe",act===1);$("info").textContent=(act?"DU SPIELST DEN GEGNER. ":"")+(note?note+". ":"")+x;note=""};
+if(t===11){if(!me){core.duelSetResponse(d,m.summons.length?{type:1,action:0,index:0}:{type:1,action:7});return}idle=m;say("Du bist dran");$("bp").textContent="Battle";$("bp").disabled=!m.to_bp;mark();return 1}
+if(t===10){battle=m;say("Battle Phase");$("bp").textContent="Main 2";$("bp").disabled=!m.to_m2;mark();return 1}
+if(t===18||t===24){const free=[];for(const side of [0,1])for(const [l,off,len] of [[4,0,7],[8,8,6]])for(let s=0;s<len;s++)if(!(m.field_mask>>>(side*16+off+s)&1))free.push({player:side?1-m.player:m.player,location:l,sequence:s});
+const type=t===18?10:9;if(!me){core.duelSetResponse(d,{type,places:free.slice(0,m.count||1)});return}say("Zone antippen");const got=[];for(const x of free){const z=Z(x.player,x.location,x.sequence);if(!z)continue;z.classList.add("pick");z.onclick=ev=>{ev.stopPropagation();z.classList.add("sel");got.push(x);if(got.length>=(m.count||1))answer({type,places:got})}}return 1}
+if(t>=140&&t<=143){const bits=(v,names)=>{const a=[];for(let i=0;i<names.length;i++){const b=1n<<BigInt(i);if(BigInt(v)&b)a.push([b,names[i]])}return a};
+let opts,title;
+if(t===143){title="Zahl ansagen";opts=m.options.map((o,i)=>[String(o),{type:19,value:i}])}
+else if(t===141){title="Attribut ansagen";opts=bits(m.available,["ERDE","WASSER","FEUER","WIND","LICHT","FINSTERNIS","GÖTTLICH"]).map(([b,n])=>[n,{type:17,attributes:[Number(b)]}])}
+else if(t===140){title="Typ ansagen";opts=bits(m.available,["Krieger","Hexer","Fee","Unterweltler","Zombie","Maschine","Aqua","Pyro","Fels","Geflügeltes Ungeheuer","Pflanze","Insekt","Donner","Drache","Ungeheuer","Ungeheuer-Krieger","Dinosaurier","Fisch","Seeschlange","Reptil","Psi","Göttliches Ungeheuer","Schöpfergott","Wyrm","Cyberse","Illusion"]).map(([b,n])=>[n,{type:16,races:[b]}])}
+else{title="Karte ansagen";opts=Object.entries(C).filter(([c,x])=>[window.D.deck,window.D.opp].some(k=>k.main.includes(+c)||k.extra.includes(+c))).map(([c,x])=>[x.n,{type:18,card:+c}]).sort((a,b)=>a[0].localeCompare(b[0]))}
+if(!me){core.duelSetResponse(d,opts[0][1]);return}say(title);ask($("info").textContent,opts.map(([n,r])=>btn(n,()=>answer(r))));return 1}
+if(t===22){const got=m.cards.map(()=>0),total=m.cards.reduce((a,c)=>a+c.count,0);
+if(!me||m.cards.length===1||total===m.count){let n=m.count;core.duelSetResponse(d,{type:13,counters:m.cards.map(c=>{const k=Math.min(n,c.count);n-=k;return k})});return}
+say("Zählmarken");const pick=()=>{clear();const sum=got.reduce((a,b)=>a+b,0),list=[];
+m.cards.forEach((c,i)=>{const x=at(c),txt=label(c)+": "+got[i]+"/"+c.count,tap=()=>{if(got[i]<c.count&&sum<m.count){got[i]++;pick()}};
+list.push(btn(txt,tap));if(x){x.classList.add("pick");x.onclick=ev=>{ev.stopPropagation();if(held){held=false;return}tap()}}});
+const ok=btn("Bestätigen",()=>answer({type:13,counters:got}));ok.disabled=sum!==m.count;
+ask((act?"DU SPIELST DEN GEGNER. ":"")+"Zählmarken entfernen: "+sum+" von "+m.count,[...list,btn("Zurücksetzen",()=>{got.fill(0);pick()}),ok])};pick();return 1}
+if(!me){const r=t===16?{type:8,index:m.forced?0:null}:t===12?{type:2,yes:false}:t===13?{type:3,yes:false}:t===14?{type:4,index:0}:t===19?{type:11,position:m.positions&-m.positions}:t===15||t===20?{type:t===15?5:12,indicies:Array.from({length:m.min},(_,i)=>i)}:t===26?{type:7,index:m.can_finish?null:0}:null;if(r){core.duelSetResponse(d,r);return}}
+if(t===16){if(!m.selects.length){core.duelSetResponse(d,{type:8,index:null});return}say("Reagieren?");ask($("info").textContent,[...m.selects.map((c,i)=>btn(label(c)+": "+str(c.description,c.code),()=>answer({type:8,index:i}))),...(m.forced?[]:[btn("Nicht aktivieren",()=>answer({type:8,index:null}))])]);return 1}
+if(t===12||t===13){const type=t===12?2:3;say((m.code?name(m)+": Effekt nutzen?":str(m.description)));ask($("info").textContent,[btn("Ja",()=>answer({type,yes:true})),btn("Nein",()=>answer({type,yes:false}))]);return 1}
+if(t===14){say("Effekt wählen");ask("Effekt wählen",m.options.map((o,i)=>btn(str(o),()=>answer({type:4,index:i}))));return 1}
+if(t===19){const ps=[[1,"Angriff"],[2,"Angriff verdeckt"],[4,"Verteidigung"],[8,"Verteidigung verdeckt"]].filter(x=>m.positions&x[0]);if(ps.length===1){core.duelSetResponse(d,{type:11,position:ps[0][0]});return}say(name(m)+": Position");ask($("info").textContent,ps.map(([v,n])=>btn(n,()=>answer({type:11,position:v}))));return 1}
+if(t===15||t===20){const type=t===15?5:12,tri=t===20;say((tri?"Tribute: ":"Karten wählen: ")+m.min+(m.max>m.min?" bis "+m.max:""));choose($("info").textContent,m.selects,s=>{const n=s.reduce((a,i)=>a+(tri?m.selects[i].release_param||1:1),0);return n>=m.min&&s.length<=m.max},s=>answer({type,indicies:s}),m.can_cancel&&(()=>answer({type,indicies:null})),tri?0:m.max);return 1}
+if(t===23){say("Passende Karten wählen");choose("Passende Karten (Wert "+m.amount+")",m.selects,s=>s.length>0,s=>answer({type:14,indicies:s}));return 1}
+if(t===26){say("Material wählen");const all=[...m.select_cards,...m.unselect_cards];const list=[];all.forEach((c,i)=>{const chosen=i>=m.select_cards.length,x=at(c),e=x||btn((chosen?"✓ ":"")+label(c),()=>{});e.classList.add("pick");if(chosen)e.classList.add("sel");e.onclick=ev=>{ev.stopPropagation();answer({type:7,index:i})};if(!x)list.push(e)});
+if(m.can_finish||m.can_cancel)list.push(btn(m.can_finish?"Fertig":"Abbrechen",()=>answer({type:7,index:null})));ask("Material nacheinander antippen",list);return 1}
+say("Diese Abfrage kann die App noch nicht (Typ "+t+")");return 1}
+function run(){for(let n=0;n<2000;n++){const st=core.duelProcess(d);for(const m of core.duelGetMessage(d))if(handle(m))return;if(st===R.END)break;if(wait){wait=false;render();act=0;$("info").textContent="Gegner ist am Zug";setTimeout(run,800);return}}render()}
+document.addEventListener("click",e=>{if(held){held=false;return}if($("zoom").style.display==="flex"){$("zoom").style.display="none";return}
+if(e.target.id==="logbtn"){openLog();return}if(e.target.closest("#log"))return;if(e.target.id==="ctl"){ctl=!ctl;e.target.textContent="Gegner: "+(ctl?"ich":"auto");oppHand();return}if(!idle&&!battle)return;const h=e.target.closest("#hand .card");if(h){menu(2,+h.dataset.i,act);return}
+const z=e.target.closest("[data-id]");if(z){const id=z.dataset.id;if(id.endsWith(":GY")){pile(id[0]==="o"?1:0,[16]);return}if(id.endsWith(":Verb")){pile(id[0]==="o"?1:0,[32]);return}if(id.endsWith(":Extra")){if((id[0]==="o"?1:0)===act)pile(act,[64]);return}
+if(z.querySelector(".card")&&id.includes(".")){const [l,s]=id.slice(1).split(".").map(Number);if(l===4&&id[0]==="o"&&s>4)menu(4,act?s:s===6?5:6,act);else if((id[0]==="o"?1:0)===act)menu(l,s,act)}return}
+if(e.target.id==="bp"){if(battle?.to_m2)answer({type:0,action:2});else if(idle?.to_bp)answer({type:1,action:6})}
+if(e.target.id==="end"){if(battle?.to_ep)answer({type:0,action:3});else if(idle?.to_ep)answer({type:1,action:7})}});
+document.addEventListener("pointerdown",e=>{held=false;const c=e.target.closest(".card[data-code]");if(!c||c.closest("#zoom"))return;timer=setTimeout(()=>{held=true;show(+c.dataset.code,c.dataset)},450)});
+for(const t of ["pointerup","pointercancel"])document.addEventListener(t,()=>clearTimeout(timer));
+document.addEventListener("contextmenu",e=>e.preventDefault());
+(async()=>{try{build();core=await createCore({sync:true,wasmBinary:Uint8Array.from(atob(wasm),c=>c.charCodeAt(0))});
+await setup({defaults,C,S,btn,el});const D=window.D;
+const team={startingLP:8000,startingDrawCount:5,drawCountPerTurn:1},r=()=>BigInt(Math.floor(Math.random()*1e15)+1);
+d=core.createDuel({flags:M.MODE_MR5,seed:[r(),r(),r(),r()],team1:team,team2:team,cardReader:c=>C[c]?data(c):null,scriptReader:n=>S[n]??"",errorHandler:(t,m)=>console.log(m)});
+for(const n of ["constant.lua", "archetype_setcode_constants.lua", "card_counter_constants.lua", "utility.lua"])core.loadScript(d,n,S[n]);
+for(const p of [0,1]){const dk=p?D.opp:D.deck;for(const code of [...dk.main].sort(()=>Math.random()-.5))core.duelNewCard(d,{team:p,duelist:0,code,controller:p,location:L.DECK,sequence:0,position:8});
+for(const code of dk.extra)core.duelNewCard(d,{team:p,duelist:0,code,controller:p,location:64,sequence:0,position:8})}
+core.startDuel(d);run()}catch(e){$("info").textContent="Fehler: "+e.message}})();
