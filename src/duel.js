@@ -18,10 +18,11 @@ const loc=(p,l)=>core.duelQueryLocation(d,{flags:0x30303,controller:p,location:l
 const Z=(p,l,s)=>l===4&&s>4?zones["o4."+(p?(s===5?5:6):(s===5?6:5))]:zones[(p?"o":"m")+l+"."+s];
 const PILES=[[16,"GY"],[64,"Extra"],[32,"Verb."]];
 function oppHand(){$("opp").replaceChildren(...loc(1-act,2).map(q=>{const z=el("zone");z.append(card(q,!ctl));return z}))}
-function render(){const f=core.duelQueryField(d);
+function render(){drawField();pop()}
+function drawField(){const f=core.duelQueryField(d);
 for(const id in zones)if(id.includes("."))zones[id].replaceChildren();
 for(const p of [0,1]){const k=p?"o":"m";for(const l of [4,8])loc(p,l).forEach((q,i)=>{if(q?.code)Z(p,l,i)?.append(card(q,p&&!ctl&&q.position&10,l))});
-const pl=f.players[p];zones[k+":Deck"].textContent="Deck "+pl.deck_size;zones[k+":GY"].textContent="GY "+pl.grave_size;zones[k+":Verb"].textContent="Verb. "+pl.banish_size;zones[k+":Extra"].textContent="Extra "+pl.extra_size;$(k+"lp").textContent=Math.max(0,pl.lp|0)}
+const pl=f.players[p];stack(zones[k+":Deck"],"Deck",pl.deck_size);zones[k+":GY"].textContent="GY "+pl.grave_size;zones[k+":Verb"].textContent="Verb. "+pl.banish_size;stack(zones[k+":Extra"],"Extra",pl.extra_size);$(k+"lp").textContent=Math.max(0,pl.lp|0)}
 $("hand").replaceChildren(...loc(act,2).map((q,i)=>{const z=el("zone");const c=card(q);c.dataset.i=i;z.append(c);return z}));
 oppHand()}
 const send=r=>{core.duelSetResponse(d,r);run()};
@@ -64,7 +65,18 @@ else if(t===91||t===92||t===100)s=who(m.player)+": "+(t===92?"+":"-")+m.amount+"
 else if(t===90)s=who(m.player)+" zieht "+m.drawn.length;
 if(s){LOG.push(s);if(LOG.length>200)LOG.shift()}}
 function openLog(){const b=$("log");b.replaceChildren(btn("Schließen",()=>b.style.display="none"),btn("Neues Duell",()=>location.reload()),...[...LOG].reverse().map(s=>el("",s)));b.style.display="block";b.scrollTop=0}
-function handle(m){logm(m);const me=m.player===0||ctl,t=m.type;if(me&&(t>=10&&t<=26||t>=140&&t<=143))act=m.player;
+let chainMode=localStorage.getItem("chain")||"Auto",lastBy=null,seenCards=new Set();
+const anim=(e,k,ms)=>e&&e.animate?e.animate(k,{duration:ms}):null;
+function temp(e,k,ms){document.body.append(e);const a=e.animate?e.animate(k,{duration:ms,fill:"forwards"}):null;if(a)a.onfinish=()=>e.remove();else e.remove()}
+function effects(m){const t=m.type;
+if(t===41)lastBy=null;else if(t===70||t===60||t===62||t===64||t===54)lastBy=m.controller;else if(t===110)lastBy=m.card.controller;
+if(t===70){const e=el("fx act"),pic=el("pic");img(pic,m.code);e.append(pic,el("",C[m.code]?.n??"Karte"));const mid="translate(-50%,-50%) ";temp(e,[{opacity:0,transform:mid+"scale(.5)"},{opacity:1,transform:mid+"scale(1)",offset:.25},{opacity:1,transform:mid+"scale(1)",offset:.8},{opacity:0,transform:mid+"scale(1.1)"}],900)}
+else if(t===91||t===92||t===100){const l=$(m.player?"olp":"mlp"),r=l.getBoundingClientRect(),e=el("fx dmg"+(t===92?" heal":""),(t===92?"+":"-")+m.amount);e.style.left=r.left+r.width/2+"px";e.style.top=r.top+"px";temp(e,[{opacity:1,transform:"translate(-50%,0)"},{opacity:0,transform:"translate(-50%,-60px)"}],1100);anim(l,[{transform:"scale(1.6)"},{transform:"scale(1)"}],600)}
+else if(t===110){const a=Z(m.card.controller,m.card.location,m.card.sequence)?.firstChild,to=m.target?.location?Z(m.target.controller,m.target.location,m.target.sequence):$(m.card.controller?"mlp":"olp");if(!a||!to)return;const r=a.getBoundingClientRect(),s=to.getBoundingClientRect();anim(a,[{transform:"none",zIndex:5},{transform:"translate("+(s.left-r.left)+"px,"+(s.top-r.top)+"px) scale(1.15)",zIndex:5},{transform:"none",zIndex:5}],600)}
+else if(t===50&&(m.from.location===4||m.from.location===8)&&(m.to.location===16||m.to.location===32)){const a=Z(m.from.controller,m.from.location,m.from.sequence)?.firstChild;if(!a)return;const r=a.getBoundingClientRect(),c=a.cloneNode(true);c.classList.remove("pick","sel");c.classList.add("ghost");delete c.dataset.code;Object.assign(c.style,{left:r.left+"px",top:r.top+"px",width:r.width+"px",height:r.height+"px"});temp(c,[{opacity:1,filter:"brightness(2)"},{opacity:0,transform:"scale(.3) rotate(15deg)"}],700)}}
+function pop(){const now=new Set();for(const id in zones){if(!id.includes("."))continue;const c=zones[id].firstChild;if(!c)continue;const k=id+":"+(c.dataset.code||"x")+c.classList.contains("set");now.add(k);if(!seenCards.has(k))anim(c,[{opacity:0,scale:"1.8",filter:"brightness(2.5)"},{opacity:1,scale:"1",filter:"brightness(1)"}],420)}seenCards=now}
+function stack(z,name,n){z.textContent=name+" 0";if(!n)return;const c=el("card back");c.append(el("tag",name+" "+n));z.replaceChildren(c)}
+function handle(m){logm(m);effects(m);const me=m.player===0||ctl,t=m.type;if(me&&(t>=10&&t<=26||t>=140&&t<=143))act=m.player;
 if(t===5){render();idle=battle=null;ask(m.player===0?"Du gewinnst!":"Du verlierst",[btn("Neues Duell",()=>location.reload())]);return 1}
 if(t===1){if(last){$("info").textContent="Ungültig, bitte neu wählen";return handle(last)}return}
 if(t===40){turn=m.player;return}if(t===41){phase(m.phase);if(turn&&!ctl)wait=true;return}if(t===70){note=name(m)+" aktiviert";return}
@@ -89,7 +101,7 @@ list.push(btn(txt,tap));if(x){x.classList.add("pick");x.onclick=ev=>{ev.stopProp
 const ok=btn("Bestätigen",()=>answer({type:13,counters:got}));ok.disabled=sum!==m.count;
 ask((act?"DU SPIELST DEN GEGNER. ":"")+"Zählmarken entfernen: "+sum+" von "+m.count,[...list,btn("Zurücksetzen",()=>{got.fill(0);pick()}),ok])};pick();return 1}
 if(!me){const r=t===16?{type:8,index:m.forced?0:null}:t===12?{type:2,yes:false}:t===13?{type:3,yes:false}:t===14?{type:4,index:0}:t===19?{type:11,position:m.positions&-m.positions}:t===15||t===20?{type:t===15?5:12,indicies:Array.from({length:m.min},(_,i)=>i)}:t===26?{type:7,index:m.can_finish?null:0}:null;if(r){core.duelSetResponse(d,r);return}}
-if(t===16){if(!m.selects.length){core.duelSetResponse(d,{type:8,index:null});return}say("Reagieren?");ask($("info").textContent,[...m.selects.map((c,i)=>btn(label(c)+": "+str(c.description,c.code),()=>answer({type:8,index:i}))),...(m.forced?[]:[btn("Nicht aktivieren",()=>answer({type:8,index:null}))])]);return 1}
+if(t===16){const skip=!m.forced&&!m.spe_count&&(chainMode==="Aus"||(chainMode==="Auto"&&(lastBy===null||lastBy===m.player)));if(!m.selects.length||skip){core.duelSetResponse(d,{type:8,index:null});return}say("Reagieren?");ask($("info").textContent,[...m.selects.map((c,i)=>btn(label(c)+": "+str(c.description,c.code),()=>answer({type:8,index:i}))),...(m.forced?[]:[btn("Nicht aktivieren",()=>answer({type:8,index:null}))])]);return 1}
 if(t===12||t===13){const type=t===12?2:3;say((m.code?name(m)+": Effekt nutzen?":str(m.description)));ask($("info").textContent,[btn("Ja",()=>answer({type,yes:true})),btn("Nein",()=>answer({type,yes:false}))]);return 1}
 if(t===14){say("Effekt wählen");ask("Effekt wählen",m.options.map((o,i)=>btn(str(o),()=>answer({type:4,index:i}))));return 1}
 if(t===19){const ps=[[1,"Angriff"],[2,"Angriff verdeckt"],[4,"Verteidigung"],[8,"Verteidigung verdeckt"]].filter(x=>m.positions&x[0]);if(ps.length===1){core.duelSetResponse(d,{type:11,position:ps[0][0]});return}say(name(m)+": Position");ask($("info").textContent,ps.map(([v,n])=>btn(n,()=>answer({type:11,position:v}))));return 1}
@@ -100,7 +112,7 @@ if(m.can_finish||m.can_cancel)list.push(btn(m.can_finish?"Fertig":"Abbrechen",()
 say("Diese Abfrage kann die App noch nicht (Typ "+t+")");return 1}
 function run(){for(let n=0;n<2000;n++){const st=core.duelProcess(d);for(const m of core.duelGetMessage(d))if(handle(m))return;if(st===R.END)break;if(wait){wait=false;render();act=0;$("info").textContent="Gegner ist am Zug";setTimeout(run,800);return}}render()}
 document.addEventListener("click",e=>{if(held){held=false;return}if($("zoom").style.display==="flex"){$("zoom").style.display="none";return}
-if(e.target.id==="logbtn"){openLog();return}if(e.target.closest("#log"))return;if(e.target.id==="ctl"){ctl=!ctl;e.target.textContent="Gegner: "+(ctl?"ich":"auto");oppHand();return}if(!idle&&!battle)return;const h=e.target.closest("#hand .card");if(h){menu(2,+h.dataset.i,act);return}
+if(e.target.id==="chain"){chainMode={Auto:"An",An:"Aus",Aus:"Auto"}[chainMode];localStorage.setItem("chain",chainMode);e.target.textContent="Kette: "+chainMode;return}if(e.target.id==="logbtn"){openLog();return}if(e.target.closest("#log"))return;if(e.target.id==="ctl"){ctl=!ctl;e.target.textContent="Gegner: "+(ctl?"ich":"auto");oppHand();return}if(!idle&&!battle)return;const h=e.target.closest("#hand .card");if(h){menu(2,+h.dataset.i,act);return}
 const z=e.target.closest("[data-id]");if(z){const id=z.dataset.id;if(id.endsWith(":GY")){pile(id[0]==="o"?1:0,[16]);return}if(id.endsWith(":Verb")){pile(id[0]==="o"?1:0,[32]);return}if(id.endsWith(":Extra")){if((id[0]==="o"?1:0)===act)pile(act,[64]);return}
 if(z.querySelector(".card")&&id.includes(".")){const [l,s]=id.slice(1).split(".").map(Number);if(l===4&&id[0]==="o"&&s>4)menu(4,act?s:s===6?5:6,act);else if((id[0]==="o"?1:0)===act)menu(l,s,act)}return}
 if(e.target.id==="bp"){if(battle?.to_m2)answer({type:0,action:2});else if(idle?.to_bp)answer({type:1,action:6})}
@@ -109,7 +121,7 @@ document.addEventListener("pointerdown",e=>{held=false;const c=e.target.closest(
 for(const t of ["pointerup","pointercancel"])document.addEventListener(t,()=>clearTimeout(timer));
 document.addEventListener("contextmenu",e=>e.preventDefault());
 (async()=>{try{build();core=await createCore({sync:true,wasmBinary:Uint8Array.from(atob(wasm),c=>c.charCodeAt(0))});
-await setup({defaults,C,S,btn,el});const D=window.D;
+$("chain").textContent="Kette: "+chainMode;await setup({defaults,C,S,btn,el});const D=window.D;
 const team={startingLP:8000,startingDrawCount:5,drawCountPerTurn:1},r=()=>BigInt(Math.floor(Math.random()*1e15)+1);
 d=core.createDuel({flags:M.MODE_MR5,seed:[r(),r(),r(),r()],team1:team,team2:team,cardReader:c=>C[c]?data(c):null,scriptReader:n=>S[n]??"",errorHandler:(t,m)=>console.log(m)});
 for(const n of ["constant.lua", "archetype_setcode_constants.lua", "card_counter_constants.lua", "utility.lua"])core.loadScript(d,n,S[n]);
